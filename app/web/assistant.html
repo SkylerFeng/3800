@@ -6,7 +6,7 @@
 <title>3800 眼镜助手</title>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/assistant.css">
-<script src="/static/assistant.js?v=7" defer></script>
+<script src="/static/assistant.js?v=10" defer></script>
 </head>
 <body class="assistant">
 <header><div><h1>3800 眼镜助手</h1><p>用普通话问眼镜、选择地点和确认路线。</p></div><a href="/">控制台</a></header>
@@ -17,6 +17,7 @@
 <summary>权限与设置</summary>
 <label><input type="checkbox" id="allow-frame"> 允许问答时将提问和一张画面发给已配置的视觉服务</label>
 <label><input type="checkbox" id="allow-location"> 允许使用手机位置和高德地图</label>
+<label><input type="checkbox" id="allow-chat"> 允许向聊天模型发送本次问题与近期聊天文字</label>
 <label for="region">所在城市（可选）</label>
 <input id="region" maxlength="40" placeholder="例如：广州">
 <label><input type="checkbox" id="remember-settings"> 在这个浏览器记住以上设置</label>
@@ -26,6 +27,7 @@
 <div class="actions">
 <button id="start-voice">开启连续语音</button>
 <button id="stop" class="secondary" disabled>结束会话</button>
+<button id="cancel-chat" class="secondary" type="button" hidden>停止聊天</button>
 </div>
 <p id="status" role="status">可以说「杯子在哪里」或「用高德导航去图书馆」。</p>
 <p id="phone-mode" hidden>随身模式。视觉问答时由手机从眼镜取图。</p>
@@ -35,6 +37,10 @@
 <h2>对话</h2>
 <p id="heard"></p>
 <p id="reply" aria-live="polite"></p>
+<figure id="question-frame" class="question-frame" hidden>
+<figcaption>本次问答用图 <span id="question-frame-info" class="muted"></span></figcaption>
+<img id="question-frame-image" alt="本次交给视觉模块的画面">
+</figure>
 <p id="route-status" aria-live="polite"></p>
 <div id="handoff-panel" hidden>
 <a id="handoff-app">打开高德地图 App</a>
@@ -51,7 +57,7 @@
 <audio id="audio" controls hidden></audio>
 <form id="text-form">
 <label for="text">也可输入指令</label>
-<input id="text" maxlength="500" required placeholder="例如：确认出发">
+<input id="text" maxlength="500" required placeholder="例如：聊聊月亮为什么会发光">
 <div class="actions"><button type="submit">发送文字</button></div>
 </form>
 </section>

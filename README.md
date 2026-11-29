@@ -6,6 +6,8 @@
 - [项目目标、工作流程与验收](docs/PROJECT_WORKFLOW.md)
 - [视觉服务配置](docs/VISION_SETUP.md)
 - [手机定位与高德配置](docs/NAVIGATION_SETUP.md)
+- [软硬件完整交接与 PPT 优化上下文](docs/PROJECT_HANDOVER_FOR_PRESENTATION.md)
+- [当前英文演示稿、模板与讲稿](presentation/README.md)
 
 本机已配置真机。启动 `python scripts/serve.py` 后访问 `http://127.0.0.1:8001/demo`。用 `python scripts/demo.py` 启动另一个完全离线的演示实例，默认地址为 `http://127.0.0.1:8002/demo`。
 

@@ -1,6 +1,6 @@
 """Conversation and tool calls for the foreground 3800 voice assistant."""
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import re
 import secrets
 import time
@@ -10,7 +10,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from PIL import Image
 
-from .assistant_intents import AMAP, AMAP_SEARCH, DESTINATION, NUMBER, VISUAL_REFERENCE, plan_actions, vision_target
+from .assistant_intents import AMAP, AMAP_SEARCH, DESTINATION, NUMBER, VISUAL_REFERENCE, normalize, plan_actions, vision_target
+from .chat import ChatError, TextChat
 from .device import Recording
 from .domain import utc_now
 from .maps import MOCK_START
@@ -23,6 +24,12 @@ HELP = '可以问前方障碍有多远、杯子在哪里，或说步行去图书
 ORDINALS = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5}
 STOP_COMMANDS = frozenset(('结束助手', '退出助手', '关闭助手', '取消', '结束导航', '取消导航', '停止导航'))
 MAX_VISUAL_TARGETS = 8
+CHAT_REQUEST = re.compile(r'^\s*(?:聊聊|闲聊|聊天)[\s：:，,]*(.*)$', re.S)
+KNOWLEDGE_QUESTION = re.compile(r'^\s*(?:(?:请|帮我)*解释|什么是|科普)')
+UNRESOLVED_TOOL = re.compile(
+    r'导航|路线|高德|目的地|障碍|声纳|超声波|测距|摄像头|第.{0,3}[个项号]|'
+    r'出发|到达|怎么走|怎么去|离我|有多远|^\s*(?:去|选|确认|带我|打开|启动|帮我找)'
+)
 
 
 class Turn(BaseModel):
@@ -30,6 +37,7 @@ class Turn(BaseModel):
     region: str = Field(default='', max_length=40)
     allow_frame: bool = False
     allow_location: bool = False
+    allow_chat: bool = False
 
 
 class Conversation:
@@ -47,6 +55,7 @@ class Conversation:
         self.offset = 0
         self.last_reply = ''
         self.clip = None
+        self.question_frame = None
         self.destination_draft = ''
         self.arrival_clip = None
         self.replacement = None
@@ -57,6 +66,9 @@ class Conversation:
         self.pending_stop = None
         self.pending_snapshot = None
         self.visual_targets: OrderedDict[str, str] = OrderedDict()
+        self.chat = TextChat(service.config)
+        self.chat_history = deque(maxlen=12)
+        self.chat_task = None
 
     def begin(self):
         if self.owner:
@@ -70,6 +82,7 @@ class Conversation:
                 or (self.nav.route and self.nav.route.route_id == self.route_id)):
             self.nav.stop()
         self.owner = self.search_id = self.route_id = self.clip = None
+        self.question_frame = None
         self.last_reply = ''
         self.destination_draft = ''
         self.arrival_clip = None
@@ -78,6 +91,9 @@ class Conversation:
         self.pending_stop = None
         self.pending_snapshot = None
         self.visual_targets.clear()
+        self.chat_history.clear()
+        if self.chat_task:
+            self.chat_task.cancel()
         self.expires = 0.
 
     def check(self, owner):
@@ -115,8 +131,10 @@ class Conversation:
             return '正在等待结束确认。可以说确认结束，或继续当前操作。'
         if self.replacement:
             return f'正在等你确认是否改去{self.replacement[0]}。请说确认换目的地，或说保留原路线。'
-        if self.external_choice:
-            return f'已选{self.external_choice.label[:60]}。请说确认出发，打开高德步行导航。'
+        if self.external_choice and not self.retry_search:
+            poi = self.external_choice
+            address = f'，地址是{poi.address[:100]}' if poi.address else ''
+            return f'已选{poi.label[:60]}{address}。请核对地点，再说确认出发，打开高德步行导航。'
         if self.retry_search:
             reminder = '可说重试搜索，或重新说目的地。'
             if self.pending_candidates():
@@ -151,9 +169,9 @@ class Conversation:
                         raise NavError('手机未能从眼镜取图。请检查眼镜热点与 IP。')
                     reply = await self.answer_with_context(request, action.text, frame, owner)
                 elif action.tool == 'distance':
-                    reply = '随身模式尚未接入眼镜声纳。' if phone else self.distance_prompt()
+                    reply = '随身模式的声纳读数请查看手机本地遥测。电脑尚未收到手机转发。' if phone else self.distance_prompt()
                 elif action.tool == 'device':
-                    reply = ('请在随身助手的连接设置测试眼镜取图。IMU 与声纳尚未转发。'
+                    reply = ('请在随身助手的连接设置测试取图，并查看手机本地的 IMU 和声纳状态。'
                              if phone else await self.device_prompt())
                 elif action.tool == 'route_status':
                     reply = self.route_prompt()
@@ -173,6 +191,47 @@ class Conversation:
             if not self.owner or self.handoff:
                 break
         return '。'.join(reply.rstrip('。') for reply in replies) + '。' if replies else ''
+
+    def chat_question(self, text, actions):
+        explicit = CHAT_REQUEST.fullmatch(text)
+        if explicit:
+            return explicit[1].strip()
+        if (self.chat.enabled and len(actions) == 1 and KNOWLEDGE_QUESTION.match(text)
+                and not re.search(r'眼前|前方|画面|现在|屏幕|我的|位置|在哪|怎么走|有多远', text)):
+            return text.strip()
+        if (self.chat.enabled and len(actions) == 1 and actions[0].tool == 'clarify'
+                and normalize(actions[0].text) == normalize(text)
+                and not UNRESOLVED_TOOL.search(text)):
+            return text.strip()
+        return None
+
+    async def answer_chat(self, text, allowed, owner):
+        if not text:
+            return '请说想聊的话题，例如「聊聊月亮为什么会发光」。'
+        if not self.chat.enabled:
+            return '聊天模型尚未启用。'
+        if self.chat.external and not allowed:
+            return '请在权限与设置中允许将聊天文字发送给模型。'
+        message = {'role': 'user', 'content': text}
+        task = asyncio.create_task(self.chat.answer([*self.chat_history, message]))
+        self.chat_task = task
+        try:
+            done, _ = await asyncio.wait({task}, timeout=self.service.config.chat_timeout_s)
+            if not done:
+                return '聊天模型响应超时，请稍后重试。'
+            if task.cancelled():
+                return ''
+            answer = task.result()
+            self.check(owner)
+            self.chat_history.extend((message, {'role': 'assistant', 'content': answer}))
+            return answer
+        except ChatError as error:
+            return str(error)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self.chat_task = None
 
     def distance_prompt(self):
         reading = self.service.rules.evaluate(self.service.distance_sample)
@@ -225,8 +284,10 @@ class Conversation:
             destination = DESTINATION.fullmatch(suffix)
             query = destination[1] if destination else re.sub(r'^[到去]', '', suffix)
             return await self.request_search(query, request, owner, external=True)
+        if self.replacement or self.retry_search:
+            return self.recovery_prompt()
         if self.external_choice:
-            return self.handoff_walk(self.external_choice)
+            return self.recovery_prompt()
         if self.owns_route():
             return self.handoff_walk(self.nav.route.destination)
         if self.pending_candidates():
@@ -304,7 +365,7 @@ class Conversation:
         if text in ('帮助', '你能做什么'):
             return HELP
         if text in ('确认出发', '确认开始导航'):
-            if self.replacement:
+            if self.replacement or self.retry_search:
                 return self.recovery_prompt()
             if self.external_choice:
                 if not request.allow_location:
@@ -416,7 +477,7 @@ class Conversation:
                 frame = await camera.snapshot()
                 if frame.frame_id == previous_frame:
                     return '还没收到新的眼镜画面，请稍后再问。'
-        reply = await self.answer(request.model_copy(update={'text': question}), frame)
+        reply = await self.answer(request.model_copy(update={'text': question}), frame, show_frame=True)
         self.check(owner)
         if target:
             self.visual_targets[target] = frame.frame_id
@@ -425,7 +486,7 @@ class Conversation:
                 self.visual_targets.popitem(last=False)
         return reply
 
-    async def answer(self, request, frame=None):
+    async def answer(self, request, frame=None, *, show_frame=False):
         service = self.service
         if frame is None:
             frame = await service.camera.snapshot()
@@ -435,6 +496,8 @@ class Conversation:
         status = vision_status(service.config, service.vision_name)
         if status['external_upload_enabled'] and not request.allow_frame:
             raise NavError('请在助手页面允许本次会话发送问答图片。')
+        if show_frame:
+            self.question_frame = frame
         answer = await asyncio.wait_for(provider.answer(frame, request.text), service.config.model_timeout_s)
         if not isinstance(answer, str) or not answer.strip():
             raise NavError('视觉模型没有返回有效答案。')
@@ -474,7 +537,16 @@ def assistant_router(service):
                                and not nav['obstacle_priority'] and nav['speech_enabled'],
                                'instruction': nav['instruction'] if agent.owns_route() and nav['speech_enabled'] else None,
                                'route_id': agent.route_id, 'step_index': nav['step_index']},
-                'mode': agent.nav.mode}
+                'mode': agent.nav.mode, 'chat_pending': agent.chat_task is not None,
+                'obstacle_priority': nav['obstacle_priority']}
+
+    @router.post('/cancel-chat')
+    async def cancel_chat(request: Request):
+        authenticate(request)
+        if agent.chat_task is not None:
+            agent.chat_task.cancel()
+            return {'cancelled': True}
+        return {'cancelled': False}
 
     @router.post('/arrival-speech')
     async def arrival_speech(request: Request):
@@ -498,10 +570,18 @@ def assistant_router(service):
                 agent.arrival_clip = (route_id, audio)
             return Response(agent.arrival_clip[1], media_type='audio/wav')
 
-    async def finish(turn, owner, *, speech_error=None, voice=False, phone=False, frame=None):
+    async def finish(turn, owner, *, speech_error=None, voice=False, phone=False, frame=None,
+                     chat_question=None):
+        agent.question_frame = None
         try:
-            reply = (speech_error + '。' + agent.recovery_prompt()
-                     if speech_error else await agent.execute(turn, owner, voice=voice, phone=phone, frame=frame))
+            if speech_error:
+                reply = speech_error + '。' + agent.recovery_prompt()
+            elif chat_question is not None:
+                agent.destination_draft = ''
+                agent.handoff = None
+                reply = await agent.answer_chat(chat_question, turn.allow_chat, owner)
+            else:
+                reply = await agent.execute(turn, owner, voice=voice, phone=phone, frame=frame)
         except (NavError, NotConfigured, VisionError) as exc:
             reply = str(exc)
         except asyncio.TimeoutError:
@@ -516,7 +596,8 @@ def assistant_router(service):
         handoff = None if speech_error else agent.handoff
         if handoff:
             agent.expires = time.monotonic() + service.config.assistant_session_s
-        if reply and not ended and service.speech.tts_enabled and not service.device.recordings.current:
+        blocked_chat = chat_question is not None and service.navigation_state()['obstacle_priority']
+        if reply and not ended and not blocked_chat and service.speech.tts_enabled and not service.device.recordings.current:
             try:
                 audio = await service.speech.synthesize(reply[:500])
                 agent.check(owner)
@@ -524,28 +605,33 @@ def assistant_router(service):
                 agent.clip = (audio_id, audio)
             except SpeechError:
                 pass
-        repeat_route = not speech_error and not ended and agent.owns_route() and any(
+        repeat_route = chat_question is None and not speech_error and not ended and agent.owns_route() and any(
             action.tool == 'route_status'
             or (action.tool == 'navigation' and action.text in ('重复上一条', '再说一遍', '重复导航'))
             for action in plan_actions(turn.text)
         )
+        question_frame = agent.question_frame
         return {'heard': turn.text, 'reply': reply, 'audio_id': audio_id,
+                'question_frame': question_frame.public() if question_frame else None,
                 'destination': None if speech_error else agent.destination_draft or None,
                 'amap_available': agent.nav.mode == 'amap',
                 'handoff': handoff,
-                'ended': ended, 'repeat_route': repeat_route}
+                'ended': ended, 'repeat_route': repeat_route,
+                'kind': 'chat' if chat_question is not None else 'tool'}
 
     async def dispatch(turn, owner, request, *, voice=False):
         phone = request.headers.get('X-3800-Camera') == 'phone'
         if phone and (request.url.scheme != 'https' or not service.config.web_access_password):
             raise HTTPException(403, '随身助手需要在电脑启用 HTTPS 和访问口令')
-        if phone and any(action.tool == 'vision' for action in plan_actions(turn.text)):
+        actions = plan_actions(turn.text)
+        chat_question = agent.chat_question(turn.text, actions)
+        if phone and chat_question is None and any(action.tool == 'vision' for action in actions):
             vision = vision_status(service.config, service.vision_name)
             if not vision['external_upload_enabled'] or turn.allow_frame:
                 ticket = secrets.token_urlsafe(18)
                 agent.pending_snapshot = (ticket, time.monotonic() + 20, turn, voice)
                 return {'snapshot_id': ticket}
-        return await finish(turn, owner, voice=voice, phone=phone)
+        return await finish(turn, owner, voice=voice, phone=phone, chat_question=chat_question)
 
     @router.post('/snapshot/{ticket}')
     async def phone_snapshot(ticket: str, request: Request):
@@ -629,6 +715,7 @@ def assistant_router(service):
                 text=heard, region=request.query_params.get('region', '')[:40],
                 allow_frame=request.query_params.get('allow_frame') == '1',
                 allow_location=request.query_params.get('allow_location') == '1',
+                allow_chat=request.query_params.get('allow_chat') == '1',
             ), owner, request, voice=True)
 
     @router.get('/audio/{clip_id}')
@@ -637,5 +724,13 @@ def assistant_router(service):
         if not agent.clip or agent.clip[0] != clip_id or service.device.recordings.current:
             raise HTTPException(404, '当前没有可播放的回复')
         return Response(agent.clip[1], media_type='audio/wav')
+
+    @router.get('/question-frame/{frame_id}')
+    async def question_frame(frame_id: str, request: Request):
+        authenticate(request)
+        frame = agent.question_frame
+        if frame is None or frame.frame_id != frame_id:
+            raise HTTPException(404, '本次问答用图已不可用')
+        return Response(frame.content, media_type='image/jpeg')
 
     return router

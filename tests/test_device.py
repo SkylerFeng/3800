@@ -111,8 +111,9 @@ async def test_local_tcp_camera_recording_and_haptic_through_app():
                     await wait_until(lambda: service.camera.frame and service.last_haptic)
                     preview = await client.get('/api/frame')
                     with Image.open(io.BytesIO(preview.content)) as frame:
-                        assert frame.getpixel((8, 12))[2] > 220
-                        assert frame.getpixel((56, 12))[0] > 220
+                        assert frame.size == (48, 64)
+                        assert frame.getpixel((12, 8))[2] > 220
+                        assert frame.getpixel((12, 56))[0] > 220
                     state = (await client.get('/api/state')).json()
                     assert state['imu']['quaternion_wxyz'] == [1, 0, 0, 0]
                     assert state['distance']['distance_m'] == .24

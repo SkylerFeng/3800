@@ -6,6 +6,7 @@ let audioContext = null;
 let toneLevel = null, toneTimer = null, toneOscillator = null, toneDeadline = 0;
 let livePreview = null;
 let previewURL = null;
+let questionFrameTask = null;
 
 function clearPreview() {
   $('preview').removeAttribute('src');
@@ -108,6 +109,20 @@ function render(s) {
   $('task-status').textContent = t ? `${t.status} · ${t.simulated ? '模拟模型' : t.provider}` : '等待提问';
   $('answer').textContent = t ? t.answer || t.error || '正在处理问题…' : '选择图片，然后输入问题。';
   $('task-info').textContent = t ? `request ${t.request_id.slice(0,8)} · frame ${t.frame_id.slice(0,8)} · ${t.frame_source} / ${t.frame_static ? '静态素材' : '实时快照'}${t.elapsed_s === undefined ? '' : ' · '+t.elapsed_s+'s'}` : '';
+  const questionFrameId = t ? t.request_id : null;
+  if (questionFrameId !== questionFrameTask) {
+    questionFrameTask = questionFrameId;
+    const image = $('question-frame-image');
+    $('question-frame').hidden = !t;
+    if (t) {
+      image.src = '/api/questions/' + encodeURIComponent(questionFrameId) + '/frame';
+      $('question-frame-info').textContent = (t.frame_source === 'mock'
+        ? '模拟素材' : t.frame_static ? '已上传的静态图片' : '眼镜实时快照')
+        + ' · 接收于 ' + new Date(t.frame_received_at).toLocaleTimeString();
+    } else {
+      image.removeAttribute('src');
+    }
+  }
   $('audio-info').textContent = s.audio.message;
   const recording = s.recording;
   const listening = recording.status === 'recording';

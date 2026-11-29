@@ -13,6 +13,12 @@ class Settings:
     vision_api_key: str = field(default='', repr=False)
     vision_api_model: str = ''
     allow_external_vision: bool = False
+    chat_provider: str = 'unconfigured'
+    chat_api_base_url: str = ''
+    chat_api_key: str = field(default='', repr=False)
+    chat_api_model: str = ''
+    allow_external_chat: bool = False
+    chat_timeout_s: float = 8.0
     ollama_base_url: str = 'http://127.0.0.1:11434'
     ollama_model: str = ''
     map_provider: str = 'mock'
@@ -75,11 +81,15 @@ class Settings:
         for name, options in {'map_provider': ('mock', 'amap', 'unconfigured'), 'camera_source': ('mock', 'upload', 'esp32'), 'telemetry_source': ('mock', 'esp32'), 'vision_provider': ('mock', 'unconfigured', 'openai_compatible', 'ollama'), 'tts_provider': ('mock', 'unconfigured', 'espeak', 'piper', 'matcha'), 'haptic_output': ('mock', 'unconfigured', 'esp32'), 'asr_provider': ('mock', 'unconfigured', 'vosk', 'sensevoice')}.items():
             if getattr(self, name) not in options:
                 raise ValueError(f'{name}: 不支持的配置')
+        if self.chat_provider not in ('unconfigured', 'openai_compatible'):
+            raise ValueError('CHAT_PROVIDER 不支持的配置')
         import math
+        if not math.isfinite(self.chat_timeout_s) or self.chat_timeout_s <= 0:
+            raise ValueError('CHAT_TIMEOUT_S 必须为有限正数')
         for name in ('assistant_session_s', 'map_timeout_s', 'location_ttl_s', 'location_max_accuracy_m', 'off_route_m', 'route_max_age_s', 'model_timeout_s', 'distance_ttl_s', 'frame_ttl_s', 'critical_m', 'warning_m', 'notice_m', 'haptic_interval_s', 'upload_max_bytes'):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f'{name} 必须为有限正数')
-        for name in ('vision_api_base_url', 'ollama_base_url'):
+        for name in ('vision_api_base_url', 'ollama_base_url', 'chat_api_base_url'):
             value = getattr(self, name)
             if not value:
                 continue

@@ -14,6 +14,10 @@ let arrivalRoute = null;
 let mapLinkAvailable = false;
 let handoffPending = false;
 let handoffTimer = null;
+let obstaclePriority = false;
+let discardChatReply = false;
+let questionFrameURL = null;
+let questionFrameVersion = 0;
 const HANDOFF_SESSION_KEY = '3800.assistant.handoff.v1';
 const SETTINGS_KEY = '3800.assistant.preferences.v1';
 const phoneMode = /\b3800Mobile\b/.test(navigator.userAgent);
@@ -46,6 +50,7 @@ try {
   if (saved && typeof saved === 'object') {
     $('allow-frame').checked = saved.allow_frame === true;
     $('allow-location').checked = saved.allow_location === true;
+    $('allow-chat').checked = saved.allow_chat === true;
     $('region').value = typeof saved.region === 'string' ? saved.region.slice(0, 40) : '';
     $('remember-settings').checked = true;
     $('settings-status').textContent = '已恢复此浏览器的设置。';
@@ -54,7 +59,7 @@ try {
   // Browser storage is optional.
 }
 $('settings').open = !$('remember-settings').checked;
-for (const id of ['allow-frame', 'allow-location', 'region', 'remember-settings']) {
+for (const id of ['allow-frame', 'allow-location', 'allow-chat', 'region', 'remember-settings']) {
   $(id).addEventListener('change', saveSettings);
 }
 
@@ -134,7 +139,7 @@ $('search-destination').addEventListener('click', () => {
   if (destination) sendText('带我去' + destination);
 });
 $('forget-settings').addEventListener('click', async () => {
-  $('remember-settings').checked = $('allow-frame').checked = $('allow-location').checked = false;
+  $('remember-settings').checked = $('allow-frame').checked = $('allow-location').checked = $('allow-chat').checked = false;
   $('region').value = '';
   saveSettings();
   $('settings-status').textContent = '已清除授权偏好。麦克风和定位的系统权限可在浏览器设置中撤销。';
@@ -161,6 +166,35 @@ function navigationHeaders() {
 
 function report(message) {
   $('status').textContent = message;
+}
+
+function clearQuestionFrame() {
+  questionFrameVersion++;
+  $('question-frame').hidden = true;
+  $('question-frame-image').removeAttribute('src');
+  if (questionFrameURL) URL.revokeObjectURL(questionFrameURL);
+  questionFrameURL = null;
+}
+
+async function showQuestionFrame(frame, signal) {
+  const version = questionFrameVersion;
+  try {
+    const response = await api('/api/assistant/question-frame/' + encodeURIComponent(frame.frame_id), {
+      headers: assistantHeaders(), signal
+    });
+    const image = await response.blob();
+    if (version !== questionFrameVersion || signal.aborted) return;
+    const source = frame.simulated ? '模拟素材' : frame.source === 'phone_snapshot' ? '手机取图'
+      : frame.static ? '已上传的静态图片' : '眼镜实时快照';
+    $('question-frame-info').textContent = source + ' · 接收于 ' + new Date(frame.received_at).toLocaleTimeString();
+    questionFrameURL = URL.createObjectURL(image);
+    $('question-frame-image').src = questionFrameURL;
+    $('question-frame').hidden = false;
+  } catch (error) {
+    if (version !== questionFrameVersion || signal.aborted) return;
+    $('question-frame-info').textContent = '暂时无法加载这张图';
+    $('question-frame').hidden = false;
+  }
 }
 
 function clearAudio() {
@@ -263,10 +297,13 @@ async function stopSession({remote = true} = {}) {
   if (starting) await starting.catch(() => {});
   const active = session;
   session = null;
+  clearQuestionFrame();
   sessionVersion++;
   if (turnController) turnController.abort();
   turnController = null;
   busy = false;
+  obstaclePriority = false;
+  $('cancel-chat').hidden = true;
   lastRouteKey = '';
   arrivalRoute = null;
   mapLinkAvailable = false;
@@ -335,20 +372,23 @@ function permissions() {
   return {
     region: $('region').value,
     allow_frame: $('allow-frame').checked,
-    allow_location: $('allow-location').checked
+    allow_location: $('allow-location').checked,
+    allow_chat: $('allow-chat').checked
   };
 }
 
 async function handleTurn(path, options) {
   if (busy) return;
   busy = true;
+  clearQuestionFrame();
+  discardChatReply = false;
   const controller = new AbortController();
   turnController = controller;
   try {
     await startSession();
     if (controller.signal.aborted) return;
     const version = sessionVersion;
-    clearAudio();
+    if (!playing || !['route', 'arrival'].includes(player.dataset.kind)) clearAudio();
     report('正在处理…');
     const headers = assistantHeaders(options.headers);
     if (phoneMode) headers['X-3800-Camera'] = 'phone';
@@ -366,8 +406,13 @@ async function handleTurn(path, options) {
       if (cameraError) result.reply += ' ' + cameraError;
     }
     if (sessionVersion !== version) return;
+    if (result.kind === 'chat' && discardChatReply) {
+      report('已停止聊天。');
+      return;
+    }
     $('heard').textContent = result.heard.trim() ? '你说：' + result.heard : '';
     $('reply').textContent = result.reply;
+    if (result.question_frame && !result.ended) showQuestionFrame(result.question_frame, controller.signal);
     if (result.destination) {
       $('destination').value = result.destination;
       $('destination-panel').hidden = false;
@@ -392,7 +437,11 @@ async function handleTurn(path, options) {
       const response = await api('/api/assistant/audio/' + encodeURIComponent(result.audio_id), {
         headers: assistantHeaders(), signal: controller.signal
       });
-      if (!document.hidden) await playResponse(response, version);
+      if (!document.hidden && (result.kind !== 'chat'
+          || (!discardChatReply && !obstaclePriority && !(playing && ['route', 'arrival'].includes(player.dataset.kind))))) {
+        if (result.kind === 'chat') $('cancel-chat').hidden = false;
+        await playResponse(response, version, result.kind === 'chat' ? 'chat' : 'reply');
+      }
     }
   } catch (error) {
     if (!controller.signal.aborted) report(error.message);
@@ -400,9 +449,23 @@ async function handleTurn(path, options) {
     if (turnController === controller) {
       turnController = null;
       busy = false;
+      $('cancel-chat').hidden = true;
     }
   }
 }
+
+$('cancel-chat').addEventListener('click', async () => {
+  if (!session) return;
+  discardChatReply = true;
+  if (player.dataset.kind === 'chat' && playing) clearAudio();
+  $('cancel-chat').hidden = true;
+  report('已停止聊天。');
+  try {
+    await api('/api/assistant/cancel-chat', {method: 'POST', headers: assistantHeaders()});
+  } catch (error) {
+    report(error.message);
+  }
+});
 
 function sendText(text) {
   handleTurn('/api/assistant/turn', {
@@ -483,7 +546,8 @@ function listen(rate) {
       const params = new URLSearchParams({
         region: allowed.region,
         allow_location: allowed.allow_location ? '1' : '0',
-        allow_frame: allowed.allow_frame ? '1' : '0'
+        allow_frame: allowed.allow_frame ? '1' : '0',
+        allow_chat: allowed.allow_chat ? '1' : '0'
       });
       handleTurn('/api/assistant/voice?' + params, {
         method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
@@ -632,6 +696,7 @@ async function restoreHandoffSession() {
     $('stop').disabled = false;
     $('allow-frame').checked = saved.allow_frame === true;
     $('allow-location').checked = saved.allow_location === true;
+    $('allow-chat').checked = saved.allow_chat === true;
     $('region').value = typeof saved.region === 'string' ? saved.region.slice(0, 40) : '';
     if ($('allow-location').checked) await startLocation();
     report('已恢复会话。可以继续输入或开启语音。');
@@ -649,10 +714,14 @@ setInterval(async () => {
   const version = sessionVersion;
   try {
     const response = await api('/api/assistant/state', {headers: assistantHeaders()});
-    const {navigation} = await response.json();
+    const {navigation, obstacle_priority, chat_pending} = await response.json();
     if (version !== sessionVersion) return;
+    obstaclePriority = obstacle_priority;
+    $('cancel-chat').hidden = discardChatReply || !(chat_pending || (playing && player.dataset.kind === 'chat'));
     $('route-status').textContent = navigation.route_id ? navigation.instruction || navigation.message : '';
     const key = navigation.instruction && [navigation.route_id, navigation.step_index, navigation.instruction].join(':');
+    const chatPlaying = playing && player.dataset.kind === 'chat';
+    if (chatPlaying && (obstaclePriority || navigation.near_destination || (key && key !== lastRouteKey))) clearAudio();
     if (!key) {
       if (lastRouteKey && player.dataset.kind === 'route') clearAudio();
       lastRouteKey = '';
@@ -666,10 +735,10 @@ setInterval(async () => {
           playResponse(audio, version, 'arrival').catch(error => report(error.message));
         }
       }
-    } else if (key !== lastRouteKey && !busy && !playing && player.paused) {
+    } else if (key !== lastRouteKey && (!busy || chat_pending) && !playing && player.paused) {
       if ((microphone && microphone.capturing)) return;
       const audio = await api('/api/navigation/speech', {method: 'POST', headers: navigationHeaders()});
-      if (version !== sessionVersion || busy || (microphone && microphone.capturing)) return;
+      if (version !== sessionVersion || (busy && !chat_pending) || (microphone && microphone.capturing)) return;
       lastRouteKey = key;
       playResponse(audio, version, 'route').catch(error => report(error.message));
     }

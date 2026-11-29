@@ -280,11 +280,11 @@ async def test_amap_voice_handoff_uses_selected_poi_without_browser_gps(monkeypa
 
     app = create_app(Settings(map_provider='amap', allow_external_maps=True))
     nav = app.state.service.navigation
-    poi = Candidate(candidate_id='amap-1', label='校区图书馆', point=MOCK_END, source='amap')
+    poi = Candidate(candidate_id='amap-1', label='校区图书馆', address='笃学路1号',
+                    point=MOCK_END, source='amap')
 
     async def candidates(query, region, *, page=1):
-        assert query == '图书馆'
-        return [poi]
+        return [poi] if query == '图书馆' else []
 
     monkeypatch.setattr(nav.provider, 'candidates', candidates)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
@@ -296,7 +296,9 @@ async def test_amap_voice_handoff_uses_selected_poi_without_browser_gps(monkeypa
 
         assert not (await turn('用高德导航去图书馆', False))['handoff']
         assert '校区图书馆' in (await turn('用高德地图步行导航到图书馆'))['reply']
-        assert not (await turn('选第一个吧'))['handoff']
+        selection = await turn('选第一个吧')
+        assert not selection['handoff'] and '笃学路1号' in selection['reply']
+        assert not (await turn('打开高德地图'))['handoff']
         assert '已选校区图书馆' in (await turn('再说一遍'))['reply']
         assert not (await turn('确认出发', False))['handoff']
         assert (await turn('确认出发'))['handoff'] == {
@@ -304,6 +306,10 @@ async def test_amap_voice_handoff_uses_selected_poi_without_browser_gps(monkeypa
             'latitude': poi.point.latitude, 'longitude': poi.point.longitude,
         }
         assert nav.location is None and nav.route is None
+        assert '确认换目的地' in (await turn('用高德导航去麦当劳'))['reply']
+        assert not (await turn('打开高德地图'))['handoff']
+        assert '没有找到' in (await turn('确认换目的地'))['reply']
+        assert not (await turn('确认出发'))['handoff']
         assert (await turn('打开高德搜索图书馆'))['handoff']['kind'] == 'search'
 
 

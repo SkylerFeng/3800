@@ -48,6 +48,7 @@ class Service:
         self.transcribing = False
         self.lock = asyncio.Lock()
         self.current = None
+        self.question_frame = None
         self.last_answer = None
         self.last_error = None
         self.audio_event = {'status': config.tts_provider, 'message': '未播放声音'}
@@ -181,6 +182,7 @@ class Service:
             self.last_error = None
             request_id = uuid.uuid4().hex
             self.current = {'request_id': request_id, 'frame_id': frame.frame_id, 'frame_source': frame.source, 'frame_static': frame.static, 'frame_received_at': frame.received_at, 'provider': self.vision_name, 'simulated': self.vision_name == 'mock', 'status': 'running', 'answer': None, 'error': None}
+            self.question_frame = (request_id, frame)
             self.task = asyncio.create_task(self.run(self.current, frame, question))
             return dict(self.current)
 

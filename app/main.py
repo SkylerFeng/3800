@@ -242,6 +242,13 @@ def create_app(settings: Settings | None = None, vision=None):
         except (NotConfigured, ValueError) as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.get('/api/questions/{request_id}/frame')
+    async def question_frame(request_id: str):
+        current = service.question_frame
+        if current is None or current[0] != request_id:
+            raise HTTPException(404, '本次问答用图已不可用')
+        return Response(current[1].content, media_type='image/jpeg')
+
     @app.post('/api/cancel')
     async def cancel():
         await service.cancel()

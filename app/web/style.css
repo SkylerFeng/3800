@@ -5,3 +5,14 @@ a{color:#91c6ff}input[type=number],input:not([type]){width:100%;padding:10px;bac
 #mobile-navigation {margin-bottom: 20px}
 .map-action {display:inline-block; padding:10px 16px; border-radius:6px; background:#75d9be; color:#082a23; font-weight:600}
 #candidates a {display:inline-block; margin:8px}
+
+.question-frame { margin: 16px 0 0; }
+.question-frame figcaption { margin-bottom: 8px; font-weight: 650; }
+.question-frame img[src] {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: 10px;
+}
+.question-frame img:not([src]) { display: none; }

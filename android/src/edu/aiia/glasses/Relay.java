@@ -22,8 +22,7 @@ final class Relay {
             "(?:^|;)\\s*boundary\\s*=\\s*(?:\"([^\"]+)\"|([^;\\s]+))",
             Pattern.CASE_INSENSITIVE);
 
-    static byte[] snapshot(String address) throws Exception {
-        // Only the eye-worn camera uses cleartext, on its local IPv4 network.
+    static URI eyeAddress(String address) throws IOException {
         URI uri = parseUri("http://" + address, "请填写眼镜的局域网 IPv4 地址，可附端口。");
         String host = uri.getHost();
         if (host == null || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
@@ -41,6 +40,11 @@ final class Relay {
                 || first == 172 && second >= 16 && second <= 31)) {
             throw new IOException("请使用眼镜热点内的局域网地址。");
         }
+        return uri;
+    }
+
+    static byte[] snapshot(String address) throws Exception {
+        URI uri = eyeAddress(address);
         HttpURLConnection connection = (HttpURLConnection) uri.resolve("/stream").toURL().openConnection(java.net.Proxy.NO_PROXY);
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(3500);

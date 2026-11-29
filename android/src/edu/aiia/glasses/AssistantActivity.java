@@ -38,6 +38,7 @@ public final class AssistantActivity extends Activity {
     private WebView web;
     private TextView status;
     private final AssistantMic microphone = new AssistantMic();
+    private TelemetryMonitor telemetry;
     private final AtomicBoolean sampleQueued = new AtomicBoolean();
     private WebMessagePort micPort;
     private boolean foreground;
@@ -65,6 +66,12 @@ public final class AssistantActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("正在连接电脑。");
         layout.addView(status);
+        if (getIntent().getBooleanExtra("telemetry", false)) {
+            TextView sensorStatus = new TextView(this);
+            sensorStatus.setPadding(20, 8, 20, 8);
+            layout.addView(sensorStatus);
+            telemetry = new TelemetryMonitor(sensorStatus);
+        }
         web = new WebView(this);
         layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
@@ -282,6 +289,8 @@ public final class AssistantActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        if (telemetry != null) telemetry.start(getIntent().getStringExtra("camera"),
+                getIntent().getIntExtra("telemetry_port", 9000), true);
         if (returningFromAmap) {
             returningFromAmap = false;
             sendMic("amap-return");
@@ -290,6 +299,7 @@ public final class AssistantActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        if (telemetry != null) telemetry.stop();
         returningFromAmap = amapOpened;
         amapOpened = false;
         stopMic();

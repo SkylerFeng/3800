@@ -51,11 +51,15 @@ async def test_upload_independent_modes_and_snapshots(client):
     state=(await c.get('/api/state')).json()
     assert state['vision']['provider']=='mock' and state['telemetry']['source']=='mock'
     assert (await c.post('/api/questions',json={'question':'颜色','frame_id':old.frame_id})).status_code==409
-    await c.post('/api/questions',json={'question':'颜色','frame_id':f['frame_id']})
+    image_sent = s.camera.frame.content
+    task = await c.post('/api/questions',json={'question':'颜色','frame_id':f['frame_id']})
     await c.post('/api/mode/camera',json={'value':'mock'})
     await settle(s)
     assert s.last_answer['frame_id']==f['frame_id']
     assert (await c.get('/api/frame')).headers['content-type']=='image/jpeg'
+    displayed = await c.get('/api/questions/' + task.json()['request_id'] + '/frame')
+    assert displayed.content == image_sent
+    assert displayed.content != (await c.get('/api/frame')).content
 
 
 @pytest.mark.parametrize('body',[{}, {'question':'','frame_id':'x'},{'question':'   ','frame_id':'x'},{'question':'x'*501,'frame_id':'x'}])

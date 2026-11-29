@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AIAA 3800 · 辅助眼镜软件实验台</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js?v=2" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AIAA 3800 · 辅助眼镜软件实验台</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js?v=3" defer></script></head>
 <body>
 <header><div><span class="eyebrow">AIAA 3800 / SOFTWARE LAB</span><h1>视障辅助智能交互眼镜</h1><p>实时画面、语音问答与障碍预警</p></div><span class="badge" id="connection">连接中</span></header>
 <main><p><a href="/assistant">打开 3800 语音助手</a> · <a href="/demo">演示流程</a> · <a href="/navigation">打开定位与步行路线实验台 →</a></p>
@@ -17,7 +17,12 @@
 <button type="button" class="secondary" data-question="杯子在哪里？">方位示例</button>
 <button type="button" class="secondary" data-question="带我去图书馆">目的地示例</button>
 </div><label id="live-consent-label" hidden><input type="checkbox" id="live-consent"> 允许本次提问发送一张眼镜画面和问题</label><div class="actions"><button id="ask" type="submit">提交问题</button><button id="cancel" class="secondary" type="button">取消任务 / 播报</button><button id="use-destination" class="secondary" type="button">用输入内容找目的地</button></div></form>
-<div class="answer" aria-live="polite"><span id="task-status" class="eyebrow">等待提问</span><p id="answer">选择图片，然后输入问题。</p><p id="task-info" class="muted"></p></div><p id="audio-info" class="muted"></p><audio id="answer-audio" controls hidden></audio><label><input id="auto-answer" type="checkbox"> 自动播放回答</label></section>
+<div class="answer" aria-live="polite"><span id="task-status" class="eyebrow">等待提问</span><p id="answer">选择图片，然后输入问题。</p><p id="task-info" class="muted"></p></div>
+<figure id="question-frame" class="question-frame" hidden>
+<figcaption>本次问答用图 <span id="question-frame-info" class="muted"></span></figcaption>
+<img id="question-frame-image" alt="本次交给视觉模块的画面">
+</figure>
+<p id="audio-info" class="muted"></p><audio id="answer-audio" controls hidden></audio><label><input id="auto-answer" type="checkbox"> 自动播放回答</label></section>
 <div class="stack"><section class="card" id="warning-panel"><div class="section-title"><h2>测距与预警</h2><span class="badge">主机规则验证</span></div>
 <label for="telemetry-mode">遥测来源</label><select id="telemetry-mode"><option value="mock">可控制的模拟传感器</option><option value="esp32">ESP32 实时遥测</option></select>
 <div class="distance-display"><strong id="distance-value">—</strong><span>米</span><span id="warning-level" class="badge">unknown</span></div>

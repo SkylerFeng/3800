@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -46,7 +47,9 @@ public class MainActivity extends Activity {
     private static final int ACCENT = 0xff81dccc;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private EditText camera, computer, password, question;
-    private CheckBox cloud;
+    private EditText telemetryPort;
+    private CheckBox cloud, localTelemetry;
+    private TelemetryMonitor telemetry;
     private Button checkCamera, checkComputer, ask, voice, assistant;
     private TextView status, quickStatus, answer;
     private ImageView preview;
@@ -83,6 +86,31 @@ public class MainActivity extends Activity {
         computer.setText(getPreferences(MODE_PRIVATE).getString("computer", ""));
         checkCamera = button(connection, "测试眼镜取图", false);
         checkComputer = button(connection, "测试电脑连接", false);
+        telemetryPort = field(connection, "遥测端口", "9000", InputType.TYPE_CLASS_NUMBER);
+        telemetryPort.setFilters(new InputFilter[] {new InputFilter.LengthFilter(5)});
+        telemetryPort.setText(getPreferences(MODE_PRIVATE).getString("telemetry_port", "9000"));
+        localTelemetry = new CheckBox(this);
+        localTelemetry.setText("手机接收声纳和 IMU，并播放近障滴声");
+        localTelemetry.setTextColor(INK);
+        localTelemetry.setMinHeight(dp(48));
+        connection.addView(localTelemetry);
+        TextView sensorStatus = new TextView(this);
+        sensorStatus.setTextColor(MUTED);
+        sensorStatus.setText("眼镜遥测已停止");
+        connection.addView(sensorStatus);
+        telemetry = new TelemetryMonitor(sensorStatus);
+        localTelemetry.setOnCheckedChangeListener((view, enabled) -> {
+            if (enabled) startTelemetry();
+            else telemetry.stop();
+        });
+        camera.setOnFocusChangeListener((view, focused) -> {
+            updateFieldFocus(camera, focused);
+            if (!focused && localTelemetry.isChecked()) startTelemetry();
+        });
+        telemetryPort.setOnFocusChangeListener((view, focused) -> {
+            updateFieldFocus(telemetryPort, focused);
+            if (!focused && localTelemetry.isChecked()) startTelemetry();
+        });
         assistant = button(connection, "打开完整语音助手", true);
         assistant.setOnClickListener(view -> {
             String host = computer.getText().toString().trim();
@@ -95,8 +123,10 @@ public class MainActivity extends Activity {
             }
             getPreferences(MODE_PRIVATE).edit().putString("camera", camera.getText().toString().trim())
                     .putString("computer", host).apply();
+            telemetry.stop();
             startActivity(new Intent(this, AssistantActivity.class)
                     .putExtra("host", host).putExtra("camera", camera.getText().toString().trim())
+                    .putExtra("telemetry", localTelemetry.isChecked()).putExtra("telemetry_port", telemetryPort())
                     .putExtra("password", password.getText().toString()));
         });
 
@@ -110,7 +140,6 @@ public class MainActivity extends Activity {
         preview.setAdjustViewBounds(true);
         preview.setMaxHeight(dp(240));
         preview.setContentDescription("眼镜本次取得的画面");
-        preview.setScaleX(-1f); // Preview renders the raw JPEG. The server mirrors its own copy.
         preview.setVisibility(View.GONE);
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(-1, -2);
         previewParams.topMargin = dp(12);
@@ -273,8 +302,15 @@ public class MainActivity extends Activity {
                 BitmapFactory.Options options = new BitmapFactory.Options();
                 options.inSampleSize = Math.max(1, Math.max(bounds.outWidth, bounds.outHeight) / 640);
                 Bitmap bitmap = BitmapFactory.decodeByteArray(result.jpeg, 0, result.jpeg.length, options);
-                preview.setImageBitmap(bitmap);
-                if (bitmap != null) preview.setVisibility(View.VISIBLE);
+                if (bitmap != null) {
+                    // Match the server's orientation for its separate copy of the raw JPEG.
+                    Matrix orientation = new Matrix();
+                    orientation.setScale(-1, 1);
+                    orientation.postRotate(90);
+                    preview.setImageBitmap(Bitmap.createBitmap(
+                            bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), orientation, false));
+                    preview.setVisibility(View.VISIBLE);
+                }
             }
         }
         if (result.reply == null) return;
@@ -329,7 +365,27 @@ public class MainActivity extends Activity {
         voice.setText(recording ? "结束录音并发送" : "开始录音");
     }
 
+    private int telemetryPort() {
+        String port = telemetryPort.getText().toString();
+        try {
+            return port.isEmpty() ? 9000 : Integer.parseInt(port);
+        } catch (NumberFormatException error) {
+            return -1;
+        }
+    }
+
+    private void startTelemetry() {
+        getPreferences(MODE_PRIVATE).edit().putString("telemetry_port", telemetryPort.getText().toString()).apply();
+        telemetry.start(camera.getText().toString().trim(), telemetryPort(), true);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (localTelemetry.isChecked()) startTelemetry();
+    }
+
     @Override protected void onStop() {
+        telemetry.stop();
         generation++;
         recording = false;
         stopPlayback();
@@ -379,8 +435,7 @@ public class MainActivity extends Activity {
         input.setTextColor(INK);
         input.setHintTextColor(MUTED);
         input.setBackground(surface(0xff111e20, LINE, 10));
-        input.setOnFocusChangeListener((view, focused) ->
-                view.setBackground(surface(0xff111e20, focused ? ACCENT : LINE, 10)));
+        input.setOnFocusChangeListener((view, focused) -> updateFieldFocus(input, focused));
         input.setPadding(dp(12), dp(10), dp(12), dp(10));
         input.setMinHeight(dp(48));
         TextView label = new TextView(this);
@@ -391,6 +446,10 @@ public class MainActivity extends Activity {
         parent.addView(label);
         parent.addView(input);
         return input;
+    }
+
+    private void updateFieldFocus(EditText input, boolean focused) {
+        input.setBackground(surface(0xff111e20, focused ? ACCENT : LINE, 10));
     }
 
     private Button button(LinearLayout parent, String label, boolean primary) {

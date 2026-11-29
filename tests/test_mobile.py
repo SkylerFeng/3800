@@ -66,10 +66,11 @@ async def test_phone_voice_obeys_cloud_permission_and_returns_answer_audio(monke
         return '前面有什么'
 
     async def answer(frame, question):
-        assert frame.source == 'phone_snapshot' and frame.width == 32 and frame.static
+        assert frame.source == 'phone_snapshot' and frame.width == 24 and frame.static
         with Image.open(io.BytesIO(frame.content)) as image:
-            assert image.getpixel((4, 12))[2] > 220
-            assert image.getpixel((28, 12))[0] > 220
+            assert image.size == (24, 32)
+            assert image.getpixel((12, 4))[2] > 220
+            assert image.getpixel((12, 28))[0] > 220
         seen.append(question)
         return '画面中央有一个杯子。'
 
@@ -107,14 +108,17 @@ async def test_phone_agent_requests_frame_only_for_vision_and_keeps_navigation(m
     app = create_app(Settings(web_access_password=PASSWORD, asr_provider='sensevoice'))
     service = app.state.service
     frames = []
+    images = []
 
     async def answer(frame, text):
         assert frame.source == 'phone_snapshot'
         with Image.open(io.BytesIO(frame.content)) as image:
-            assert image.getpixel((4, 12))[2] > 220
-            assert image.getpixel((28, 12))[0] > 220
+            assert image.size == (24, 32)
+            assert image.getpixel((12, 4))[2] > 220
+            assert image.getpixel((12, 28))[0] > 220
         assert text in ('杯子在哪里', '杯子在哪')
         frames.append(frame.frame_id)
+        images.append(frame.content)
         return '杯子在中间。'
 
     async def transcribe(recording):
@@ -139,12 +143,18 @@ async def test_phone_agent_requests_frame_only_for_vision_and_keeps_navigation(m
         upload_headers = {**headers, 'Content-Type': 'image/jpeg'}
         response = await client.post(url, content=content, headers=upload_headers)
         assert response.json()['reply'] == '杯子在中间。'
+        preview_url = '/api/assistant/question-frame/' + response.json()['question_frame']['frame_id']
+        assert (await client.get(preview_url)).status_code == 403
+        preview = await client.get(preview_url, headers=headers)
+        assert preview.content == images[0]
+        assert preview.headers['cache-control'] == 'no-store'
         assert (await client.post(url, content=content, headers=upload_headers)).status_code == 409
         follow_up = await turn('它在哪')
         response = await client.post('/api/assistant/snapshot/' + follow_up['snapshot_id'],
                                      content=content, headers=upload_headers)
         assert response.json()['reply'] == '杯子在中间。'
         assert len(frames) == 2 and frames[0] != frames[1]
+        assert (await client.get(preview_url, headers=headers)).status_code == 404
         result = await client.post('/api/assistant/voice', content=bytes(8000),
                                    headers={**headers, 'Content-Type': 'application/octet-stream'})
         assert '确认出发' in result.json()['reply']
@@ -152,4 +162,4 @@ async def test_phone_agent_requests_frame_only_for_vision_and_keeps_navigation(m
         pending = await turn('杯子在哪里，然后问障碍有多远')
         missing = await client.post('/api/assistant/snapshot/' + pending['snapshot_id'], headers=upload_headers)
         assert '手机未能从眼镜取图' in missing.json()['reply']
-        assert '尚未接入眼镜声纳' in missing.json()['reply']
+        assert '手机本地遥测' in missing.json()['reply']
