@@ -9,3 +9,10 @@ artifacts/
 certs/
 
 models/
+
+# Generated development output. Keep course deliverables outside this repository.
+*.log
+*.tmp
+report/
+presentation/
+output/

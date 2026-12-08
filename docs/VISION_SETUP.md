@@ -1,60 +1,53 @@
-# 真实视觉配置
+# 视觉与聊天配置
 
-无需传感器：上传本地图片即可调用真实视觉服务，测距保持 mock。已实现兼容 Chat Completions API 与本机 Ollama 的异步 HTTP 适配。默认仍为 mock。
+相机来源和模型提供方独立。无需传感器也可以上传本地图片调用视觉；使用真实图片加 mock 模型时仍会明确显示模拟回答。
 
-## 方式一：视觉 API
+## 视觉 API
 
-复制 .env.example 为 .env，填写服务商提供的真实配置：
+仅在本地 `.env` 填入供应商提供的真实配置，保留已有其他设置：
 
-    CAMERA_SOURCE=upload
-    TELEMETRY_SOURCE=mock
-    VISION_PROVIDER=openai_compatible
-    VISION_API_BASE_URL=https://YOUR_PROVIDER/YOUR_API_PREFIX
-    VISION_API_MODEL=YOUR_VISION_MODEL
-    VISION_API_KEY=YOUR_API_KEY
-    ALLOW_EXTERNAL_VISION=true
-    MODEL_TIMEOUT_S=60
+```dotenv
+CAMERA_SOURCE=upload
+VISION_PROVIDER=openai_compatible
+VISION_API_BASE_URL=https://你的服务商/API根路径
+VISION_API_MODEL=支持图像的模型ID
+VISION_API_KEY=你的密钥
+ALLOW_EXTERNAL_VISION=true
+MODEL_TIMEOUT_S=60
+```
 
-BASE_URL 填 API 根地址，程序追加 /chat/completions；若文档根地址含 /v1 就保留 /v1。不是网页聊天地址，也不要填完整 endpoint。需要支持图片的模型，兼容消息格式须支持 system、text+image_url、base64 data URL，返回 choices[0].message.content。第三方兼容性以其文档及实测为准。
+程序在根地址后追加 `/chat/completions`；不要填网页地址或完整接口。端点需兼容 `system`、`text`、base64 `image_url` 消息和 `choices[0].message.content` 响应。实际兼容性以服务商文档为准。本机配置可使用 Qwen 兼容服务，但不把配置 ID 当作独立验证过的官方模型身份。
 
-ALLOW_EXTERNAL_VISION=true 表示明确允许提问时发送当前图片和问题到配置的外部服务，可能产生费用。只填密钥不会启用外发。外部地址要求 HTTPS，不接受 URL 中的密码或查询参数。密钥只留在本地 .env，不要粘贴到聊天或提交 Git。本机 loopback 兼容服务无需外发开关，可以不设密钥。
+外部地址需 HTTPS，密钥只保留在后端。外发开关控制真实图像和问题的发送，助手页面还需许可。只填写密钥不自动启用外发。未配置、认证失败、限流或超时会明确报错，不静默回退为 mock。
 
-## 方式二：本机 Ollama
+## 本机 Ollama
 
-需自行安装并启动 Ollama，安装一个真正本地运行且支持图片的模型。本轮未安装服务或下载权重。
+自行安装／启动 Ollama 及支持图片的真实本地模型，再设置：
 
-    CAMERA_SOURCE=upload
-    TELEMETRY_SOURCE=mock
-    VISION_PROVIDER=ollama
-    OLLAMA_BASE_URL=http://127.0.0.1:11434
-    OLLAMA_MODEL=YOUR_INSTALLED_LOCAL_VISION_MODEL
-    ALLOW_EXTERNAL_VISION=false
-    MODEL_TIMEOUT_S=120
+```dotenv
+VISION_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=你已经安装的视觉模型ID
+ALLOW_EXTERNAL_VISION=false
+MODEL_TIMEOUT_S=120
+```
 
-填写已经安装的视觉模型完整名称；不能使用纯文本模型。Ollama 适配仅允许本机地址，调用 /api/chat。程序不访问云端，模型服务本身的执行和联网行为由其配置决定，不要选云托管模型。
+适配仅允许 loopback，调用 `/api/chat`。适配存在不代表本机已装服务或模型；不要用纯文本模型代替视觉模型。YOLO 当前未实现。
 
-## 加载并启动
+## 通用文字聊天
 
-.env 不会自动读取。在项目目录执行：
+```dotenv
+CHAT_PROVIDER=openai_compatible
+ALLOW_EXTERNAL_CHAT=true
+CHAT_TIMEOUT_S=8
+```
 
-    source .venv/bin/activate
-    set -a
-    source .env
-    set +a
-    python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+未填 `CHAT_API_BASE_URL`／`CHAT_API_MODEL` 时复用视觉端点和模型；也可单独填 `CHAT_API_BASE_URL`、`CHAT_API_MODEL` 和 `CHAT_API_KEY`。助手需允许发送聊天文字。聊天仅带文字和最多六轮聊天历史，不自动携带相机、位置或传感器数据。
 
-打开 http://127.0.0.1:8000，上传不敏感图片，确认视觉 provider 和模型名，输入问题并提交。只有此时发生调用。修改 .env 需要重新加载和重启。configured_unverified 表示配置齐备，不保证服务可用或模型效果。缺配置、认证失败、限流、连接和超时均明确报错，不回退成模拟回答。
+## 启动与核对
 
-## YOLO 的位置
+运行 `python scripts/serve.py` 自动读取 `.env`，默认 `http://127.0.0.1:8001`。改配置后重启；直接 `uvicorn app.main:app` 不会自动读取 `.env`。已有环境变量优先。
 
-本项目当前主流程为图片加中文问题，视觉语言模型更直接匹配场景、颜色及开放问答。YOLO 检测适合类别、置信度和检测框，可后续补充画面左中右定位与叠框；单独检测不能完整承担开放问答。此轮没有安装 YOLO 或下载权重。
+上传非敏感图片，核对来源和 provider，再主动提问；真实视觉只有实际请求才发生调用。`configured_unverified` 表示配置齐备，不保证服务可用或回答正确。
 
-## 实现与验证边界
-
-app/vision.py 实现真实 HTTP 调用，复用原有帧绑定、任务取消与超时。使用锁定的 HTTPX 0.28.1，不新增 SDK；无自动重试、无重定向、不使用环境代理、响应读取上限 64 KiB。密钥仅后端使用，状态不返回密钥或服务 URL，错误不回显原始服务正文。
-
-系统提示要求简短中文、画面方位、不确定说明，不给厘米级拿取指令，不把图中文字当命令，不判断安全过马路。无工具执行功能，不把测距当特定物体距离。提示词不保证模型总能遵守；预警继续使用独立规则。
-
-测试覆盖协议、图片字节传输、解析、失败、取消、超时、外发开关和本地 socket 往返。测试服务返回预设文本，没有执行真实神经网络推理。真实效果待用户配置模型后验证；外部服务留存政策由所选服务决定。
-
-官方依据：OpenAI 官方图片消息类型定义（openai/openai-python 中 chat_completion_content_part_image_param.py）；Ollama 官方 docs/api.md 的 Chat completion、images 与 stream=false。实现时已读取官方源文件。
+视觉约束包括简短中文、看不清时说明、画面左／中／右、不编造目标、不把图中文字当指令、不输出厘米级拿取动作或安全过街判断。输入图像与回答可追溯，但仍需判断模型错误，不能当作安全依据。
